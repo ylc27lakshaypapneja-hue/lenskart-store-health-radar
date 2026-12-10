@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lenskart Store Health Radar — Independent Public Review Sample</title>
+  <meta name="description" content="Static analytics dashboard tracking sampled Google Maps store health, 90-day rating drops, new store risk vs city medians, and city-level health distributions across Lenskart stores in India." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+  <script src="assets/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand-block">
+        <div class="brand-mark" aria-hidden="true">LK</div>
+        <div>
+          <div class="brand-title-row">
+            <h1>Lenskart Store Health Radar</h1>
+            <span class="badge badge-sample">Public Sample · Not Official Lenskart Data</span>
+          </div>
+          <p class="brand-subtitle">Independent store-level customer experience monitor across India · Zero backend, static JSON snapshot</p>
+        </div>
+      </div>
+      <div class="snapshot-meta" id="snapshot-meta">
+        <div class="meta-pill">
+          <span class="meta-label">Data Pull Date</span>
+          <strong class="meta-value mono" id="pull-date">Loading…</strong>
+        </div>
+        <div class="meta-pill">
+          <span class="meta-label">Stores Sampled</span>
+          <strong class="meta-value mono" id="meta-stores">—</strong>
+        </div>
+        <div class="meta-pill">
+          <span class="meta-label">Reviews Sampled</span>
+          <strong class="meta-value mono" id="meta-reviews">—</strong>
+        </div>
+      </div>
+    </div>
+
+    <nav class="nav-strip" aria-label="Dashboard sections">
+      <div class="container nav-inner">
+        <button class="nav-tab active" data-tab="national" type="button">
+          National Table <span class="tab-count" id="count-national">—</span>
+        </button>
+        <button class="nav-tab" data-tab="falling" type="button">
+          Falling Fastest <span class="tab-count tab-count-danger" id="count-falling">50</span>
+        </button>
+        <button class="nav-tab" data-tab="new-stores" type="button">
+          New Stores (18m) <span class="tab-count tab-count-warn" id="count-new">—</span>
+        </button>
+        <button class="nav-tab" data-tab="cities" type="button">
+          City View <span class="tab-count" id="count-cities">—</span>
+        </button>
+        <button class="nav-tab nav-tab-right" data-tab="methodology" type="button">
+          Methodology &amp; Sampling
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="container main-content">
+    <div class="sample-notice" role="note">
+      <strong>Sample Notice:</strong> Every metric, rating delta, theme share, and health score on this dashboard is an <em>independent sample estimate</em> derived from public Lenskart store listings and sampled Google Places reviews — not an official Lenskart corporate figure. No reviewer names or personal identifiers are stored.
+    </div>
+
+    <!-- KPI Strip (Always visible for instant executive context) -->
+    <section class="kpi-grid" aria-label="National sampled KPIs">
+      <article class="kpi-card">
+        <div class="kpi-header">
+          <span class="kpi-label">Median Health Score</span>
+          <span class="kpi-tag">Sample</span>
+        </div>
+        <div class="kpi-value mono" id="kpi-health">—</div>
+        <div class="kpi-sub" id="kpi-health-sub">Composite 0–100 across active India stores</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-header">
+          <span class="kpi-label">Median Store Rating</span>
+          <span class="kpi-tag">Google Sample</span>
+        </div>
+        <div class="kpi-value mono" id="kpi-rating">—</div>
+        <div class="kpi-sub" id="kpi-rating-sub">Across live Google Maps listings</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-header">
+          <span class="kpi-label">1–2★ Review Share (24m)</span>
+          <span class="kpi-tag">Sample</span>
+        </div>
+        <div class="kpi-value mono" id="kpi-lowstar">—</div>
+        <div class="kpi-sub" id="kpi-lowstar-sub">Share of sampled reviews rated 1–2 stars</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-header">
+          <span class="kpi-label">New Stores Below City Median</span>
+          <span class="kpi-tag">18m Cohort</span>
+        </div>
+        <div class="kpi-value mono text-warn" id="kpi-new-flagged">—</div>
+        <div class="kpi-sub" id="kpi-new-sub">Flagged vs own city's median rating</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-header">
+          <span class="kpi-label">Stores With 90d Drop</span>
+          <span class="kpi-tag">Sampled 90d</span>
+        </div>
+        <div class="kpi-value mono text-danger" id="kpi-falling">—</div>
+        <div class="kpi-sub" id="kpi-falling-sub">Recent 90d sample below overall rating</div>
+      </article>
+    </section>
+
+    <!-- TAB 1: NATIONAL TABLE -->
+    <section id="tab-national" class="tab-panel active">
+      <div class="charts-grid">
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>Monthly 1–2★ Review Share (Last 24 Months)</h2>
+              <p class="card-sub">Sampled Google Places reviews by month · % rated 1 or 2 stars</p>
+            </div>
+            <span class="chip">Sampled Trend</span>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="chart-monthly-lowstar"></canvas>
+          </div>
+        </article>
+        <article class="card">
+          <div class="card-header">
+            <div>
+              <h2>Complaint Theme Breakdown (1–3★ Sampled Reviews)</h2>
+              <p class="card-sub">Keyword rules + Gemini LLM classification pass across 8 themes</p>
+            </div>
+            <span class="chip" id="llm-badge">Keywords + LLM</span>
+          </div>
+          <div class="chart-wrap">
+            <canvas id="chart-themes"></canvas>
+          </div>
+        </article>
+      </div>
+
+      <article class="card">
+        <div class="card-header card-header-wrap">
+          <div>
+            <h2>Full National Store Table</h2>
+            <p class="card-sub" id="national-table-sub">Sortable and filterable across all active Lenskart India stores (sampled metrics)</p>
+          </div>
+          <div class="header-actions">
+            <button id="btn-reset-filters" class="btn btn-ghost" type="button">Reset Filters</button>
+            <button id="btn-export-csv" class="btn btn-secondary" type="button">Export Filtered CSV</button>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <input type="search" id="filter-search" class="input" placeholder="Search store name, code, city, or state…" aria-label="Search stores" />
+          <select id="filter-state" class="select" aria-label="Filter by state">
+            <option value="">All States / UTs</option>
+          </select>
+          <select id="filter-city" class="select" aria-label="Filter by city">
+            <option value="">All Cities</option>
+          </select>
+          <select id="filter-theme" class="select" aria-label="Filter by top complaint theme">
+            <option value="">All Complaint Themes</option>
+          </select>
+          <select id="filter-band" class="select" aria-label="Filter by health band">
+            <option value="">All Health Bands</option>
+            <option value="critical">Critical (&lt; 55)</option>
+            <option value="watch">Watch (55–74)</option>
+            <option value="healthy">Healthy (75–87)</option>
+            <option value="strong">Strong (88+)</option>
+          </select>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table" id="national-table">
+            <thead>
+              <tr>
+                <th data-sort="name" class="sortable">Store</th>
+                <th data-sort="city" class="sortable">City / State</th>
+                <th data-sort="health_score" class="sortable sorted-asc num">Health Score (Sample)</th>
+                <th data-sort="delta_90d" class="sortable num">90d Change (Sample)</th>
+                <th data-sort="rating" class="sortable num">Rating</th>
+                <th data-sort="low_star_share" class="sortable num">1–2★ Share</th>
+                <th data-sort="top_theme" class="sortable">Top Complaint Theme</th>
+                <th data-sort="review_count" class="sortable num">Review Count</th>
+              </tr>
+            </thead>
+            <tbody id="national-tbody"></tbody>
+          </table>
+        </div>
+
+        <div class="pagination-bar">
+          <span class="pagination-info" id="pagination-info">Showing 0 of 0 stores</span>
+          <div class="pagination-controls">
+            <button id="btn-prev-page" class="btn btn-ghost" type="button">Previous</button>
+            <span class="mono page-indicator" id="page-indicator">1 / 1</span>
+            <button id="btn-next-page" class="btn btn-ghost" type="button">Next</button>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- TAB 2: FALLING FASTEST -->
+    <section id="tab-falling" class="tab-panel">
+      <div class="section-intro card">
+        <div class="intro-row">
+          <div>
+            <h2>Falling Fastest — Top 50 Stores by 90-Day Rating Drop</h2>
+            <p class="card-sub">
+              The 50 stores with the sharpest negative gap between their sampled reviews in the last 90 days and their overall Google rating, paired with the primary complaint theme driving the drop and up to three anonymized verbatim quotes. All figures are sample estimates.
+            </p>
+          </div>
+          <div class="filter-inline">
+            <select id="falling-theme-filter" class="select" aria-label="Filter falling stores by theme">
+              <option value="">All Driving Themes</option>
+            </select>
+            <select id="falling-state-filter" class="select" aria-label="Filter falling stores by state">
+              <option value="">All States</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div id="falling-grid" class="falling-grid"></div>
+    </section>
+
+    <!-- TAB 3: NEW STORES (18 MONTHS) -->
+    <section id="tab-new-stores" class="tab-panel">
+      <div class="section-intro card card-accent-warn">
+        <div class="intro-row">
+          <div>
+            <h2>New Stores (Opened in Last 18 Months) — Benchmarked Against City Median</h2>
+            <p class="card-sub">
+              <strong>Why this page matters:</strong> A new store has no historical baseline of its own, so 90-day or 365-day drops cannot catch early execution failures. Benchmarking every new store directly against the median rating of existing Lenskart stores in its own city flags underperforming launches immediately.
+            </p>
+          </div>
+          <div class="new-store-stats" id="new-store-stats"></div>
+        </div>
+
+        <div class="filter-bar filter-bar-compact">
+          <label class="toggle-chip">
+            <input type="checkbox" id="new-only-flagged" checked />
+            <span>Show flagged below city median only</span>
+          </label>
+          <select id="new-source-filter" class="select" aria-label="Filter by opening date source">
+            <option value="all">All New Stores (Confirmed + Inferred)</option>
+            <option value="confirmed">Confirmed Locator Opening Date Only</option>
+            <option value="inferred">Inferred New Stores Only</option>
+          </select>
+          <select id="new-state-filter" class="select" aria-label="Filter new stores by state">
+            <option value="">All States</option>
+          </select>
+          <input type="search" id="new-search" class="input" placeholder="Search new store or city…" aria-label="Search new stores" />
+        </div>
+      </div>
+
+      <article class="card">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Store</th>
+                <th>City / State</th>
+                <th>Opening Signal</th>
+                <th class="num">Store Rating</th>
+                <th class="num">City Median</th>
+                <th class="num">Gap vs Median</th>
+                <th class="num">Health Score</th>
+                <th class="num">Reviews</th>
+                <th>Top Theme</th>
+              </tr>
+            </thead>
+            <tbody id="new-stores-tbody"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- TAB 4: CITY VIEW -->
+    <section id="tab-cities" class="tab-panel">
+      <article class="card">
+        <div class="card-header card-header-wrap">
+          <div>
+            <h2>Store Health Distribution Across Top 25 Cities</h2>
+            <p class="card-sub">Share of stores in each health band (Critical &lt;55, Watch 55–74, Healthy 75–87, Strong 88+) · Click any city row below to drill into its stores</p>
+          </div>
+          <div class="legend-inline">
+            <span class="leg-item"><span class="dot dot-critical"></span>Critical (&lt;55)</span>
+            <span class="leg-item"><span class="dot dot-watch"></span>Watch (55–74)</span>
+            <span class="leg-item"><span class="dot dot-healthy"></span>Healthy (75–87)</span>
+            <span class="leg-item"><span class="dot dot-strong"></span>Strong (88+)</span>
+          </div>
+        </div>
+        <div class="chart-wrap chart-wrap-tall">
+          <canvas id="chart-city-dist"></canvas>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-header card-header-wrap">
+          <div>
+            <h2>All Cities Health Distribution</h2>
+            <p class="card-sub">Click any city to view its stores in the National Table</p>
+          </div>
+          <div class="filter-inline">
+            <input type="search" id="city-search" class="input" placeholder="Filter city or state…" aria-label="Filter cities" />
+            <select id="city-min-stores" class="select" aria-label="Minimum stores in city">
+              <option value="1">All Cities (1+ stores)</option>
+              <option value="3">3+ stores</option>
+              <option value="5" selected>5+ stores</option>
+              <option value="10">10+ stores</option>
+              <option value="25">25+ stores</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>City / State</th>
+                <th class="num">Stores</th>
+                <th class="num">Median Rating</th>
+                <th class="num">Median Health</th>
+                <th style="min-width: 210px;">Health Band Distribution</th>
+                <th class="num">1–2★ Share</th>
+                <th>Top Complaint Theme</th>
+                <th class="num">New Flagged</th>
+              </tr>
+            </thead>
+            <tbody id="cities-tbody"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- TAB 5: METHODOLOGY -->
+    <section id="tab-methodology" class="tab-panel">
+      <div class="methodology-grid">
+        <article class="card">
+          <h2>What Was Sampled</h2>
+          <ul class="method-list" id="method-sampled-list"></ul>
+        </article>
+        <article class="card">
+          <h2>What Was NOT Sampled &amp; Limitations</h2>
+          <ul class="method-list">
+            <li><strong>Per-store review cap:</strong> Google Places API (New) returns up to <strong>5 public reviews per store</strong> alongside each store's live overall Google rating and total review count. It does not expose the complete historical review archive of every store.</li>
+            <li><strong>Sampled trend deltas:</strong> Because per-store review text is capped at 5 reviews per pull, 90-day and 365-day rating changes compare the mean rating of sampled reviews within those windows against each store's overall Google rating. Re-running the standalone monthly script builds longitudinal snapshot-to-snapshot history in <code>/data/snapshots/</code>.</li>
+            <li><strong>Opening dates:</strong> Lenskart's public store locator lists an explicit opening date for only a subset of stores (~11%). For stores without a listed opening date, we separately flag <em>inferred</em> new stores (total Google review count ≤ 120 and all sampled reviews posted within the last 18 months). Users can filter to confirmed opening dates only.</li>
+            <li><strong>Not official Lenskart data:</strong> This is an independent public-data analysis. Figures represent sampled public Google Maps feedback and do not reflect Lenskart's internal NPS, CSAT, warranty logs, or order volumes.</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h2>Theme Classification Pipeline</h2>
+          <p class="card-sub" style="margin-bottom: 12px;">Every 1–3★ sampled review with text passes through a two-stage tagging pipeline across 8 eyewear-retail complaint themes:</p>
+          <ol class="method-list">
+            <li><strong>Stage 1 — Deterministic Keyword Rules:</strong> Regular-expression patterns match explicit mentions of <em>Wrong power</em>, <em>Delivery delay</em>, <em>Staff behaviour</em>, <em>Refund / warranty refusal</em>, <em>Frame / lens quality</em>, <em>Price</em>, <em>Wait time</em>, and <em>Missed home eye test</em>.</li>
+            <li><strong>Stage 2 — LLM Classification Pass:</strong> All 1–3★ text reviews (≥ 15 characters) are classified in batches using <code id="method-llm-model">Gemini</code> into the exact 8 canonical themes, merging with keyword tags to catch nuanced complaints (e.g., implicit upselling or subtle optometry errors).</li>
+          </ol>
+        </article>
+        <article class="card">
+          <h2>Health Score Formula &amp; Privacy</h2>
+          <p class="card-sub" style="margin-bottom: 12px;">Each store's 0–100 Health Score is a transparent, reproducible composite:</p>
+          <ul class="method-list">
+            <li><strong>Overall Rating (40 pts):</strong> Linearly scales live Google rating from 3.0★ (0 pts) to 5.0★ (40 pts).</li>
+            <li><strong>90-Day Sampled Trend (25 pts):</strong> Neutral (0.0 delta) scores 18 pts; negative drops reduce down to 0 pts; positive momentum rises up to 25 pts.</li>
+            <li><strong>Sampled 1–2★ Share (25 pts):</strong> <code>25 × (1 − low_star_share)</code> across the store's sampled reviews.</li>
+            <li><strong>Review Volume Confidence (10 pts):</strong> Log-scaled review depth <code>10 × min(1, log10(reviews + 1) / 3.2)</code>.</li>
+            <li><strong>Strict Privacy Guarantee:</strong> Zero reviewer names, user IDs, profile URLs, avatars, or store manager personal contacts are stored in any raw snapshot or rendered file. Verified automatically by <code>scripts/4-verify-privacy-and-data.mjs</code>.</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>Lenskart Store Health Radar · Independent public-review sample analysis · Not affiliated with Lenskart Solutions Pvt. Ltd.</span>
+      <span class="mono" id="footer-snapshot">Static JSON snapshot</span>
+    </div>
+  </footer>
+</body>
+</html>

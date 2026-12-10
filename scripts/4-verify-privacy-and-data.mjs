@@ -61,18 +61,23 @@ function main() {
 
   const dash = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'dashboard-data.json'), 'utf8'));
   const zeroReviewStores = dash.stores.filter((s) => !s.review_count || s.review_count <= 0).length;
-  const fallingUnder20 = dash.falling_fastest.filter((s) => (s.r90_count || 0) < 20).length;
+  const zeroSampledStores = dash.stores.filter((s) => !s.sampled_reviews || s.sampled_reviews <= 0).length;
+  const fallingInvalid = dash.falling_fastest.filter((s) => (s.sampled_reviews || 0) < 5 || (s.r90_count || 0) < 3).length;
   const fallingHighQuotes = dash.falling_fastest.flatMap((s) => s.quotes || []).filter((q) => q.rating >= 4).length;
   const flaggedNewUnder10 = dash.new_stores.filter((s) => s.below_city_median && (s.review_count || 0) < 10).length;
+  const zeroLowStarWithTheme = dash.stores.filter((s) => s.low_star_share === 0 && s.top_theme != null).length;
 
   const checks = [
     ['total_stores > 2000', dash.meta.total_stores > 2000],
     ['stores array matches meta.total_stores', dash.stores.length === dash.meta.total_stores],
+    ['stores_with_live_google_data <= total_stores', dash.meta.stores_with_live_google_data <= dash.meta.total_stores],
     ['zero-review stores excluded', zeroReviewStores === 0],
-    ['falling_fastest <= 50', dash.falling_fastest.length <= 50],
-    ['falling_fastest all have >= 20 recent (90d) reviews', fallingUnder20 === 0],
+    ['zero-sampled-review stores excluded', zeroSampledStores === 0],
+    ['falling_fastest > 0 and <= 50', dash.falling_fastest.length > 0 && dash.falling_fastest.length <= 50],
+    ['falling_fastest all have >= 5 sampled and >= 3 recent (90d) reviews', fallingInvalid === 0],
     ['falling_fastest has zero 4-star or 5-star quotes', fallingHighQuotes === 0],
     ['new_stores flagged below median all have >= 10 reviews', flaggedNewUnder10 === 0],
+    ['zero 1-2 star share stores hide top_theme', zeroLowStarWithTheme === 0],
     ['cities > 100', dash.cities.length > 100],
     ['themes == 8', dash.themes.length === 8],
     ['snapshot_date present', /^\d{4}-\d{2}-\d{2}$/.test(dash.meta.snapshot_date)],

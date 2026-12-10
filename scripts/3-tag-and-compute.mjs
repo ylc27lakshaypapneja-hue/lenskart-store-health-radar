@@ -23,7 +23,8 @@ fs.mkdirSync(SNAPSHOTS_DIR, { recursive: true });
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '');
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
 const SNAPSHOT_DATE = process.env.SNAPSHOT_DATE || new Date().toISOString().slice(0, 10);
-const FALLING_MIN_RECENT_REVIEWS = 20;
+const FALLING_MIN_SAMPLED_REVIEWS = 5;
+const FALLING_MIN_RECENT_90D_REVIEWS = 3;
 const NEW_STORE_MIN_REVIEWS_TO_FLAG = 10;
 
 const CITY_ALIASES = {
@@ -67,6 +68,7 @@ const CITY_ALIASES = {
   'ranga reddy': 'Rangareddy',
   'rangaredddi': 'Rangareddy',
   'hoogly': 'Hooghly',
+  'malda town': 'Malda',
   'greater mohali': 'Mohali',
   'sahibzada ajit singh nagar': 'Mohali',
   'new delhi': 'Delhi',
@@ -85,6 +87,50 @@ function cleanCity(city) {
   if (!city) return 'Unknown';
   const trimmed = String(city).trim().replace(/\s+/g, ' ');
   return CITY_ALIASES[trimmed.toLowerCase()] || trimmed;
+}
+
+function extractCid(mapsUrl) {
+  if (!mapsUrl) return null;
+  const m = String(mapsUrl).match(/[?&]cid=(\d+)/i);
+  return m ? m[1] : null;
+}
+
+function normalizeNameForOverlap(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/\b(lenskart|flagship|store|at|the|in|near|road|rd|nagar)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function namesOverlap(a, b) {
+  const la = String(a || '').toLowerCase().trim();
+  const lb = String(b || '').toLowerCase().trim();
+  if (!la || !lb) return false;
+  if (la === lb || la.includes(lb) || lb.includes(la)) return true;
+  const na = normalizeNameForOverlap(a);
+  const nb = normalizeNameForOverlap(b);
+  if (!na || !nb) return false;
+  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+  const ta = new Set(na.split(' ').filter((w) => w.length >= 2));
+  const tb = new Set(nb.split(' ').filter((w) => w.length >= 2));
+  let shared = 0;
+  for (const w of ta) if (tb.has(w)) shared++;
+  return shared > 0 && shared >= Math.min(ta.size, tb.size);
+}
+
+function pickPreferredStore(a, b) {
+  // Always keep the row with the Maps link first, then higher review_count, then more sampled reviews
+  const aMaps = a.google_maps_url ? 1 : 0;
+  const bMaps = b.google_maps_url ? 1 : 0;
+  if (aMaps !== bMaps) return aMaps > bMaps ? a : b;
+  if ((a._review_count_preview || 0) !== (b._review_count_preview || 0)) {
+    return (a._review_count_preview || 0) > (b._review_count_preview || 0) ? a : b;
+  }
+  if ((a._sampled_count_preview || 0) !== (b._sampled_count_preview || 0)) {
+    return (a._sampled_count_preview || 0) > (b._sampled_count_preview || 0) ? a : b;
+  }
+  return a;
 }
 
 function cleanStoreCode(code) {
@@ -300,46 +346,133 @@ async function main() {
     store_code: cleanStoreCode(r.store_code),
   }));
 
-  // Step 5 Data Cleaning: normalize store codes & city spellings, deduplicate by name + lat/lng,
-  // and exclude zero-review stores from table, health scoring, and city medians.
+  // Pre-count sampled reviews per store_code so we can exclude zero-sampled-review stores before medians & scoring
+  const rawReviewsByCode = new Map();
+  for (const r of reviews) {
+    if (r.rating == null) continue;
+    if (!rawReviewsByCode.has(r.store_code)) rawReviewsByCode.set(r.store_code, []);
+    rawReviewsByCode.get(r.store_code).push(r);
+  }
+
+  // Data Cleaning:
+  // 1. Normalize store codes & city spellings
+  // 2. Deduplicate by store_code, Google cid, resolved place_id, name+lat/lng, and identical review_count + overlapping name/city
+  //    (always keeping the row with the Maps link first)
+  // 3. Exclude stores with 0 total reviews OR 0 sampled reviews from table, health scoring, and city medians
   const cleanedRaw = rawStores.map((s) => {
     const code = cleanStoreCode(s.store_code);
     const summary = storeSummaryByCode.get(code);
     const revCount = summary?.google_review_count ?? s.locator_review_count ?? 0;
+    const sampledCount = (rawReviewsByCode.get(code) || []).length;
     return {
       ...s,
       store_code: code,
       name: String(s.name || '').trim().replace(/\s+/g, ' '),
       city: cleanCity(s.city),
+      _cid: extractCid(s.google_maps_url),
+      _resolved_place_id: summary?.place_id || s.place_id || null,
+      _fetch_method: summary?.fetch_method || 'locator_fallback',
       _review_count_preview: revCount,
+      _sampled_count_preview: sampledCount,
     };
   });
 
-  const dedupByLoc = new Map();
+  // Pass A: dedupe by normalized store_code
+  const byCode = new Map();
   let deduplicatedCount = 0;
   for (const s of cleanedRaw) {
-    const locKey = `${s.name.toLowerCase()}|${s.lat != null ? s.lat.toFixed(4) : 'na'}|${s.lng != null ? s.lng.toFixed(4) : 'na'}`;
-    if (dedupByLoc.has(locKey)) {
+    if (byCode.has(s.store_code)) {
       deduplicatedCount++;
-      const existing = dedupByLoc.get(locKey);
-      if ((s._review_count_preview || 0) > (existing._review_count_preview || 0)) {
-        dedupByLoc.set(locKey, s);
+      byCode.set(s.store_code, pickPreferredStore(byCode.get(s.store_code), s));
+    } else {
+      byCode.set(s.store_code, s);
+    }
+  }
+
+  // Pass B: dedupe by Google cid
+  const byCid = new Map();
+  const afterCid = [];
+  for (const s of byCode.values()) {
+    if (s._cid) {
+      if (byCid.has(s._cid)) {
+        deduplicatedCount++;
+        byCid.set(s._cid, pickPreferredStore(byCid.get(s._cid), s));
+      } else {
+        byCid.set(s._cid, s);
       }
     } else {
-      dedupByLoc.set(locKey, s);
+      afterCid.push(s);
+    }
+  }
+  const stageB = [...byCid.values(), ...afterCid];
+
+  // Pass C: dedupe by resolved place_id
+  const byPlace = new Map();
+  const afterPlace = [];
+  for (const s of stageB) {
+    if (s._resolved_place_id) {
+      if (byPlace.has(s._resolved_place_id)) {
+        deduplicatedCount++;
+        byPlace.set(s._resolved_place_id, pickPreferredStore(byPlace.get(s._resolved_place_id), s));
+      } else {
+        byPlace.set(s._resolved_place_id, s);
+      }
+    } else {
+      afterPlace.push(s);
+    }
+  }
+  const stageC = [...byPlace.values(), ...afterPlace];
+
+  // Pass D: dedupe by name + lat/lng (4dp)
+  const byLoc = new Map();
+  for (const s of stageC) {
+    const locKey = `${s.name.toLowerCase()}|${s.lat != null ? s.lat.toFixed(4) : 'na'}|${s.lng != null ? s.lng.toFixed(4) : 'na'}`;
+    if (byLoc.has(locKey)) {
+      deduplicatedCount++;
+      byLoc.set(locKey, pickPreferredStore(byLoc.get(locKey), s));
+    } else {
+      byLoc.set(locKey, s);
+    }
+  }
+  const stageD = [...byLoc.values()];
+
+  // Pass E: dedupe by identical review_count (> 0) + overlapping name in the same city
+  // (catches pairs on different cids such as Dwarka Mor, Ankleshwar, and RR Nagar vs Flagship Store at RR Nagar)
+  const keptStageE = [];
+  for (const s of stageD) {
+    let matchedIdx = -1;
+    if (s._review_count_preview > 0) {
+      for (let i = 0; i < keptStageE.length; i++) {
+        const k = keptStageE[i];
+        if (k._review_count_preview === s._review_count_preview && k.city === s.city && namesOverlap(k.name, s.name)) {
+          matchedIdx = i;
+          break;
+        }
+      }
+    }
+    if (matchedIdx >= 0) {
+      deduplicatedCount++;
+      keptStageE[matchedIdx] = pickPreferredStore(keptStageE[matchedIdx], s);
+    } else {
+      keptStageE.push(s);
     }
   }
 
   let excludedZeroReviews = 0;
+  let excludedZeroSampled = 0;
   const stores = [];
-  for (const s of dedupByLoc.values()) {
+  for (const s of keptStageE) {
     if (!s._review_count_preview || s._review_count_preview <= 0) {
       excludedZeroReviews++;
       continue;
     }
+    if (!s._sampled_count_preview || s._sampled_count_preview <= 0) {
+      excludedZeroSampled++;
+      continue;
+    }
     stores.push(s);
   }
-  console.log(`[3-tag-and-compute] Cleaned store universe: ${rawStores.length} raw -> -${deduplicatedCount} name+lat/lng duplicates -> -${excludedZeroReviews} zero-review stores = ${stores.length} active scored stores.`);
+  console.log(`[3-tag-and-compute] Cleaned store universe: ${rawStores.length} raw -> -${deduplicatedCount} duplicates -> -${excludedZeroReviews} zero-review -> -${excludedZeroSampled} zero-sampled = ${stores.length} active scored stores.`);
 
   const refDateIso = `${SNAPSHOT_DATE}T23:59:59Z`;
 
@@ -538,7 +671,8 @@ async function main() {
     }
 
     const sortedThemes = Object.entries(themeCounts).sort((a, b) => b[1] - a[1]);
-    const topThemeId = sortedThemes[0]?.[0] || null;
+    // Hide complaint theme on stores whose 1-2 star share is 0%
+    const topThemeId = lowStarCount > 0 ? (sortedThemes[0]?.[0] || null) : null;
 
     const healthScore = computeHealthScore({
       rating: currentRating,
@@ -585,6 +719,7 @@ async function main() {
       themes: themeCounts,
       health_score: healthScore,
       maps_url: s.google_maps_url || null,
+      live_google_matched: s._fetch_method !== 'locator_fallback' && summary?.google_rating != null,
     });
   }
 
@@ -678,10 +813,10 @@ async function main() {
   cities.sort((a, b) => b.store_count - a.store_count);
 
   // "Falling fastest": Top 50 stores with biggest 90-day rating drop.
-  // Strict rule: ONLY include stores with >= 20 reviews in the last 90 days,
-  // and ONLY include verbatim quotes rated 1-3 stars (never 4 or 5 stars).
+  // Strict rule: at least 5 sampled reviews AND at least 3 in the last 90 days,
+  // and ONLY verbatim quotes rated 1-3 stars (never 4 or 5 stars).
   const fallingCandidates = computedStores
-    .filter((s) => s.delta_90d != null && s.delta_90d < 0 && s.r90_count >= FALLING_MIN_RECENT_REVIEWS)
+    .filter((s) => s.delta_90d != null && s.delta_90d < 0 && s.sampled_reviews >= FALLING_MIN_SAMPLED_REVIEWS && s.r90_count >= FALLING_MIN_RECENT_90D_REVIEWS)
     .sort((a, b) => {
       if (a.delta_90d !== b.delta_90d) return a.delta_90d - b.delta_90d;
       if (b.r90_count !== a.r90_count) return b.r90_count - a.r90_count;
@@ -717,6 +852,7 @@ async function main() {
       r90_mean: st.r90_mean,
       delta_90d: st.delta_90d,
       r90_count: st.r90_count,
+      sampled_reviews: st.sampled_reviews,
       review_count: st.review_count,
       low_star_share: st.low_star_share,
       health_score: st.health_score,
@@ -740,6 +876,9 @@ async function main() {
     share_of_tagged: taggedComplaintReviews > 0 ? round(((globalThemeCounts[t.id] || 0) / taggedComplaintReviews) * 100, 1) : 0,
   })).sort((a, b) => b.count - a.count);
 
+  const liveGoogleMatchedCount = computedStores.filter((s) => s.live_google_matched).length;
+  const newStoresEvaluatedCount = newStores.filter((s) => (s.review_count || 0) >= NEW_STORE_MIN_REVIEWS_TO_FLAG).length;
+
   const dashboardPayload = {
     meta: {
       snapshot_date: SNAPSHOT_DATE,
@@ -749,11 +888,13 @@ async function main() {
       total_stores: computedStores.length,
       deduplicated_stores_removed: deduplicatedCount,
       excluded_zero_review_stores: excludedZeroReviews,
-      falling_min_recent_reviews: FALLING_MIN_RECENT_REVIEWS,
+      excluded_zero_sampled_stores: excludedZeroSampled,
+      falling_min_sampled_reviews: FALLING_MIN_SAMPLED_REVIEWS,
+      falling_min_recent_reviews: FALLING_MIN_RECENT_90D_REVIEWS,
       new_store_min_reviews_to_flag: NEW_STORE_MIN_REVIEWS_TO_FLAG,
       dropped_partial_month: droppedPartialMonth,
-      stores_with_live_google_data: reviewsPayload.meta.stores_with_live_google_data,
-      stores_with_sampled_reviews: reviewsPayload.meta.stores_with_sampled_reviews,
+      stores_with_live_google_data: liveGoogleMatchedCount,
+      stores_with_sampled_reviews: computedStores.length,
       total_sampled_reviews: reviews.length,
       sampled_reviews_24m: totalSampled24m,
       total_network_google_reviews: totalReviewsAcrossNetwork,
@@ -774,6 +915,7 @@ async function main() {
       low_star_share_24m: totalSampled24m > 0 ? round((totalLowStar24m / totalSampled24m) * 100, 1) : 0,
       stores_falling_90d: fallingCandidates.length,
       new_stores_total: newStores.length,
+      new_stores_evaluated: newStoresEvaluatedCount,
       new_stores_below_median: newStores.filter((s) => s.below_city_median).length,
       health_distribution: {
         critical: computedStores.filter((s) => s.health_score < 55).length,

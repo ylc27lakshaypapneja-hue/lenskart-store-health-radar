@@ -117,6 +117,7 @@ function normalizeCity(city) {
     'ranga reddy': 'Rangareddy',
     'rangaredddi': 'Rangareddy',
     'hoogly': 'Hooghly',
+    'malda town': 'Malda',
     'greater mohali': 'Mohali',
     'sahibzada ajit singh nagar': 'Mohali',
     'new delhi': 'Delhi',

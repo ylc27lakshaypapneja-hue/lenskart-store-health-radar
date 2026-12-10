@@ -104,16 +104,15 @@
     $('kpi-lowstar').textContent = `${fmtNum(national.low_star_share_24m, 1)}%`;
     $('kpi-lowstar-sub').textContent = `Across ${fmtInt(meta.sampled_reviews_24m)} sampled reviews (last 24m)`;
 
-    const flaggedPct = national.new_stores_total > 0
-      ? ((national.new_stores_below_median / national.new_stores_total) * 100).toFixed(0)
-      : '0';
-    $('kpi-new-flagged').textContent = `${fmtInt(national.new_stores_below_median)} / ${fmtInt(national.new_stores_total)}`;
-    $('kpi-new-sub').textContent = `${flaggedPct}% of inferred 18m stores (10+ rev) sit below city median`;
+    const evaluatedNew = national.new_stores_evaluated || national.new_stores_total;
+    const flaggedPct = evaluatedNew > 0
+      ? Math.round((national.new_stores_below_median / evaluatedNew) * 100)
+      : 0;
+    $('kpi-new-flagged').textContent = `${fmtInt(national.new_stores_below_median)} / ${fmtInt(evaluatedNew)}`;
+    $('kpi-new-sub').textContent = `${flaggedPct}% of ${fmtInt(evaluatedNew)} evaluated (10+ rev) new stores sit below city median`;
 
-    $('kpi-falling').textContent = fmtInt(falling_fastest.length);
-    $('kpi-falling-sub').textContent = falling_fastest.length > 0
-      ? `Stores with 20+ reviews in last 90d & negative rating delta`
-      : `0 stores have 20+ sampled 90d reviews (Places API caps at 5/store)`;
+    $('kpi-falling').textContent = fmtInt(national.stores_falling_90d);
+    $('kpi-falling-sub').textContent = `Top ${fmtInt(falling_fastest.length)} shown (≥5 sampled, ≥3 in last 90d)`;
 
     if (meta.dropped_partial_month && $('trend-chart-sub')) {
       $('trend-chart-sub').textContent = `Monthly 1–2★ share (line, left axis) alongside monthly sampled review volume (bars, right axis) · Partial ${meta.dropped_partial_month} excluded`;
@@ -372,7 +371,7 @@
             <td class="num">${fmtDelta(s.delta_90d)}</td>
             <td class="num mono">${s.rating != null ? `${fmtNum(s.rating, 1)} ★` : '—'}</td>
             <td class="num mono">${fmtNum(s.low_star_share, 0)}%</td>
-            <td>${renderThemePill(s.top_theme)}</td>
+            <td>${renderThemePill(s.low_star_share > 0 ? s.top_theme : null)}</td>
             <td class="num">
               <div class="mono" style="font-weight:600;">${fmtInt(s.review_count)}</div>
               <div style="font-size:11px;color:#64748b;">${s.sampled_reviews} sampled</div>
@@ -485,12 +484,12 @@
     });
   }
 
-  // TAB 2: FALLING FASTEST (Strict: >= 20 reviews in last 90 days, only 1-3★ quotes)
+  // TAB 2: FALLING FASTEST (Strict: >= 5 sampled reviews AND >= 3 in last 90 days, only 1-3★ quotes)
   function renderFallingFastest() {
     const themeFilter = $('falling-theme-filter').value;
     const stateFilter = $('falling-state-filter').value;
 
-    const eligible = (DATA.falling_fastest || []).filter((s) => (s.r90_count || 0) >= 20);
+    const eligible = (DATA.falling_fastest || []).filter((s) => (s.sampled_reviews || 0) >= 5 && (s.r90_count || 0) >= 3);
     const list = eligible.filter((s) => {
       if (themeFilter && s.driving_theme !== themeFilter) return false;
       if (stateFilter && s.state !== stateFilter) return false;
@@ -501,9 +500,9 @@
     if (eligible.length === 0) {
       grid.innerHTML = `
         <div class="card" style="grid-column:1/-1;border-left:4px solid #64748b;">
-          <h3 style="margin:0 0 6px;font-size:15px;">No stores currently meet the 20+ recent-review threshold</h3>
+          <h3 style="margin:0 0 6px;font-size:15px;">No stores currently meet the recent-review threshold</h3>
           <p class="card-sub" style="margin:0;">
-            This view strictly requires at least <strong>20 sampled reviews in the last 90 days</strong> so small-sample noise (1–5 reviews) is never surfaced as a falling store. Because the current snapshot uses Google Places API (New), which caps each store at 5 public reviews per pull, <strong>0 stores</strong> qualify in this pull. Re-running with a deeper review pull (20+ reviews/store) or accumulating monthly snapshots in <code>/data/snapshots/</code> will populate this list automatically.
+            This view requires at least <strong>5 sampled reviews</strong> and at least <strong>3 in the last 90 days</strong>, with only 1–3★ quotes displayed.
           </p>
         </div>
       `;
@@ -625,7 +624,7 @@
           <td class="num">${fmtDelta(s.delta_vs_city_median)}</td>
           <td class="num"><span class="pill ${band.cls} mono">${fmtNum(s.health_score, 1)}</span></td>
           <td class="num mono">${fmtInt(s.review_count)}</td>
-          <td>${renderThemePill(s.top_theme)}</td>
+          <td>${renderThemePill(s.low_star_share > 0 ? s.top_theme : null)}</td>
         </tr>
       `;
     }).join('');

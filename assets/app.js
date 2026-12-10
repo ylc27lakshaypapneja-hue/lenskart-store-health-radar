@@ -12,8 +12,8 @@
     city: '',
     theme: '',
     band: '',
-    sortKey: 'health_score',
-    sortDir: 'asc',
+    sortKey: 'review_count',
+    sortDir: 'desc',
     page: 1,
     filtered: [],
   };
@@ -279,11 +279,17 @@
     filtered.sort((a, b) => {
       const av = a[sortKey];
       const bv = b[sortKey];
-      if (av == null && bv == null) return 0;
+      if (av == null && bv == null) return (b.review_count || 0) - (a.review_count || 0);
       if (av == null) return 1;
       if (bv == null) return -1;
-      if (typeof av === 'string') return av.localeCompare(bv) * mult;
-      return (av - bv) * mult;
+      let cmp = typeof av === 'string' ? av.localeCompare(bv) * mult : (av - bv) * mult;
+      if (cmp === 0 && sortKey !== 'review_count') {
+        cmp = (b.review_count || 0) - (a.review_count || 0);
+      }
+      if (cmp === 0 && sortKey !== 'health_score') {
+        cmp = (b.health_score ?? -1) - (a.health_score ?? -1);
+      }
+      return cmp;
     });
 
     tableState.filtered = filtered;

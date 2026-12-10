@@ -60,10 +60,19 @@ function main() {
   }
 
   const dash = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'dashboard-data.json'), 'utf8'));
+  const zeroReviewStores = dash.stores.filter((s) => !s.review_count || s.review_count <= 0).length;
+  const fallingUnder20 = dash.falling_fastest.filter((s) => (s.r90_count || 0) < 20).length;
+  const fallingHighQuotes = dash.falling_fastest.flatMap((s) => s.quotes || []).filter((q) => q.rating >= 4).length;
+  const flaggedNewUnder10 = dash.new_stores.filter((s) => s.below_city_median && (s.review_count || 0) < 10).length;
+
   const checks = [
     ['total_stores > 2000', dash.meta.total_stores > 2000],
     ['stores array matches meta.total_stores', dash.stores.length === dash.meta.total_stores],
-    ['falling_fastest <= 50 and > 0', dash.falling_fastest.length > 0 && dash.falling_fastest.length <= 50],
+    ['zero-review stores excluded', zeroReviewStores === 0],
+    ['falling_fastest <= 50', dash.falling_fastest.length <= 50],
+    ['falling_fastest all have >= 20 recent (90d) reviews', fallingUnder20 === 0],
+    ['falling_fastest has zero 4-star or 5-star quotes', fallingHighQuotes === 0],
+    ['new_stores flagged below median all have >= 10 reviews', flaggedNewUnder10 === 0],
     ['cities > 100', dash.cities.length > 100],
     ['themes == 8', dash.themes.length === 8],
     ['snapshot_date present', /^\d{4}-\d{2}-\d{2}$/.test(dash.meta.snapshot_date)],

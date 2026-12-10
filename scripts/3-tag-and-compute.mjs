@@ -23,6 +23,73 @@ fs.mkdirSync(SNAPSHOTS_DIR, { recursive: true });
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '');
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
 const SNAPSHOT_DATE = process.env.SNAPSHOT_DATE || new Date().toISOString().slice(0, 10);
+const FALLING_MIN_RECENT_REVIEWS = 20;
+const NEW_STORE_MIN_REVIEWS_TO_FLAG = 10;
+
+const CITY_ALIASES = {
+  'bengaluru': 'Bengaluru',
+  'bangalore': 'Bengaluru',
+  'bangaluru': 'Bengaluru',
+  'benagluru': 'Bengaluru',
+  'belgaum': 'Belagavi',
+  'belagavi': 'Belagavi',
+  'bathinda': 'Bathinda',
+  'bhatinda': 'Bathinda',
+  'calicut': 'Kozhikode',
+  'kozhikode': 'Kozhikode',
+  'alleppey': 'Alappuzha',
+  'alappuzha': 'Alappuzha',
+  'hubli': 'Hubballi',
+  'hubballi': 'Hubballi',
+  'gulbarga': 'Kalaburagi',
+  'kalaburagi': 'Kalaburagi',
+  'shimoga': 'Shivamogga',
+  'shivamogga': 'Shivamogga',
+  'bijapur': 'Vijayapura',
+  'vijayapura': 'Vijayapura',
+  'osmanabad': 'Dharashiv',
+  'dharashiv': 'Dharashiv',
+  'madgaon': 'Margao',
+  'margoa': 'Margao',
+  'margao': 'Margao',
+  'anklesvar': 'Ankleshwar',
+  'sonepat': 'Sonipat',
+  'sonipath': 'Sonipat',
+  'davangere': 'Davanagere',
+  'malappurram': 'Malappuram',
+  'thiruvanthapuram': 'Thiruvananthapuram',
+  'trivandrum': 'Thiruvananthapuram',
+  'amrawati': 'Amravati',
+  'dombivali': 'Dombivli',
+  'tiruchirapalli': 'Tiruchirappalli',
+  'trichy': 'Tiruchirappalli',
+  'mahbubnagar': 'Mahabubnagar',
+  'ranga reddy': 'Rangareddy',
+  'rangaredddi': 'Rangareddy',
+  'hoogly': 'Hooghly',
+  'greater mohali': 'Mohali',
+  'sahibzada ajit singh nagar': 'Mohali',
+  'new delhi': 'Delhi',
+  'secunderabad': 'Hyderabad',
+  'calcutta': 'Kolkata',
+  'cochin': 'Kochi',
+  'vizag': 'Visakhapatnam',
+  'baroda': 'Vadodara',
+  'mysore': 'Mysuru',
+  'mangalore': 'Mangaluru',
+  'allahabad': 'Prayagraj',
+  'gurgaon': 'Gurugram',
+};
+
+function cleanCity(city) {
+  if (!city) return 'Unknown';
+  const trimmed = String(city).trim().replace(/\s+/g, ' ');
+  return CITY_ALIASES[trimmed.toLowerCase()] || trimmed;
+}
+
+function cleanStoreCode(code) {
+  return String(code || '').trim().toUpperCase();
+}
 
 const THEMES = [
   {
@@ -223,9 +290,56 @@ async function main() {
 
   const storesPayload = JSON.parse(fs.readFileSync(storesPath, 'utf8'));
   const reviewsPayload = JSON.parse(fs.readFileSync(reviewsPath, 'utf8'));
-  const stores = storesPayload.stores || [];
-  const storeSummaryByCode = new Map((reviewsPayload.store_summaries || []).map((s) => [s.store_code, s]));
-  const reviews = reviewsPayload.reviews || [];
+  const rawStores = storesPayload.stores || [];
+  const storeSummaryByCode = new Map();
+  for (const s of reviewsPayload.store_summaries || []) {
+    storeSummaryByCode.set(cleanStoreCode(s.store_code), s);
+  }
+  const reviews = (reviewsPayload.reviews || []).map((r) => ({
+    ...r,
+    store_code: cleanStoreCode(r.store_code),
+  }));
+
+  // Step 5 Data Cleaning: normalize store codes & city spellings, deduplicate by name + lat/lng,
+  // and exclude zero-review stores from table, health scoring, and city medians.
+  const cleanedRaw = rawStores.map((s) => {
+    const code = cleanStoreCode(s.store_code);
+    const summary = storeSummaryByCode.get(code);
+    const revCount = summary?.google_review_count ?? s.locator_review_count ?? 0;
+    return {
+      ...s,
+      store_code: code,
+      name: String(s.name || '').trim().replace(/\s+/g, ' '),
+      city: cleanCity(s.city),
+      _review_count_preview: revCount,
+    };
+  });
+
+  const dedupByLoc = new Map();
+  let deduplicatedCount = 0;
+  for (const s of cleanedRaw) {
+    const locKey = `${s.name.toLowerCase()}|${s.lat != null ? s.lat.toFixed(4) : 'na'}|${s.lng != null ? s.lng.toFixed(4) : 'na'}`;
+    if (dedupByLoc.has(locKey)) {
+      deduplicatedCount++;
+      const existing = dedupByLoc.get(locKey);
+      if ((s._review_count_preview || 0) > (existing._review_count_preview || 0)) {
+        dedupByLoc.set(locKey, s);
+      }
+    } else {
+      dedupByLoc.set(locKey, s);
+    }
+  }
+
+  let excludedZeroReviews = 0;
+  const stores = [];
+  for (const s of dedupByLoc.values()) {
+    if (!s._review_count_preview || s._review_count_preview <= 0) {
+      excludedZeroReviews++;
+      continue;
+    }
+    stores.push(s);
+  }
+  console.log(`[3-tag-and-compute] Cleaned store universe: ${rawStores.length} raw -> -${deduplicatedCount} name+lat/lng duplicates -> -${excludedZeroReviews} zero-review stores = ${stores.length} active scored stores.`);
 
   const refDateIso = `${SNAPSHOT_DATE}T23:59:59Z`;
 
@@ -243,15 +357,41 @@ async function main() {
   console.log(`  Pass 1 (Keywords): matched ${keywordMatchedCount} reviews.`);
 
   // Pass 2: LLM classification pass on ambiguous 1-3 star reviews with text (>= 20 chars) where keywords found 0 tags
-  // (plus a sample of keyword-tagged reviews for refinement, rate-limited cleanly for free-tier RPM)
+  // Uses local cache data/llm-tags-cache.json so rebuilds do not re-bill or re-wait on already-classified reviews.
+  const llmCachePath = path.join(DATA_DIR, 'llm-tags-cache.json');
+  let llmCache = {};
+  if (fs.existsSync(llmCachePath)) {
+    try {
+      llmCache = JSON.parse(fs.readFileSync(llmCachePath, 'utf8'));
+    } catch {
+      llmCache = {};
+    }
+  }
+
   const untaggedLow = reviews.filter((r) => r.rating != null && r.rating <= 3 && r.text && r.text.length >= 20 && r.keyword_themes.length === 0);
-  const llmCandidates = untaggedLow.slice(0, Number(process.env.LLM_MAX_REVIEWS || 900));
   let llmProcessed = 0;
   let llmAddedOrRefined = 0;
 
+  // Apply cached LLM tags first
+  const remainingForLlm = [];
+  for (const r of untaggedLow) {
+    if (Array.isArray(llmCache[r.review_hash])) {
+      const validTags = llmCache[r.review_hash].filter((t) => VALID_THEME_IDS.has(t));
+      r.llm_themes = validTags;
+      r.themes = [...new Set([...r.keyword_themes, ...validTags])];
+      if (validTags.length > 0) llmAddedOrRefined++;
+      r.tag_source = validTags.length > 0 ? 'llm' : 'none';
+      llmProcessed++;
+    } else {
+      remainingForLlm.push(r);
+    }
+  }
+
+  const llmCandidates = remainingForLlm.slice(0, Number(process.env.LLM_MAX_REVIEWS || 900));
+
   if (GEMINI_API_KEY && llmCandidates.length > 0) {
-    console.log(`  Pass 2 (Gemini ${GEMINI_MODEL}): classifying ${llmCandidates.length} untagged 1-3★ text reviews (of ${untaggedLow.length} untagged) in paced batches...`);
-    const BATCH_SIZE = 45;
+    console.log(`  Pass 2 (Gemini ${GEMINI_MODEL}): classifying ${llmCandidates.length} uncached untagged 1-3★ text reviews (${llmProcessed} from cache)...`);
+    const BATCH_SIZE = 75;
     const batches = [];
     for (let i = 0; i < llmCandidates.length; i += BATCH_SIZE) {
       batches.push(llmCandidates.slice(i, i + BATCH_SIZE));
@@ -270,6 +410,7 @@ async function main() {
           const r = reviewByHash.get(hash);
           if (!r || !Array.isArray(tags)) continue;
           const validTags = tags.filter((t) => VALID_THEME_IDS.has(t));
+          llmCache[hash] = validTags;
           const merged = [...new Set([...r.keyword_themes, ...validTags])];
           if (validTags.length > 0) { llmAddedOrRefined++; batchHits++; }
           r.llm_themes = validTags;
@@ -293,12 +434,13 @@ async function main() {
         }
       }
       if (i + 1 < batches.length) {
-        await new Promise((r) => setTimeout(r, 3500));
+        await new Promise((r) => setTimeout(r, 2500));
       }
     }
+    fs.writeFileSync(llmCachePath, JSON.stringify(llmCache));
     console.log(`  Pass 2 complete: ${llmProcessed} reviews processed by LLM, ${llmAddedOrRefined} received LLM theme tags.`);
   } else {
-    console.log('  Pass 2 skipped (no GEMINI_API_KEY or no candidates).');
+    console.log(`  Pass 2 complete (${llmProcessed} from cache, ${llmAddedOrRefined} tagged).`);
   }
 
   // Group reviews by store_code
@@ -308,7 +450,11 @@ async function main() {
     reviewsByStore.get(r.store_code).push(r);
   }
 
-  // Monthly 1-2 star share (last 24 months)
+  // Monthly 1-2 star share (last 24 months) — drop partial current month (snapshot month if day < 28)
+  const snapshotYm = SNAPSHOT_DATE.slice(0, 7);
+  const snapshotDay = Number(SNAPSHOT_DATE.slice(8, 10));
+  const droppedPartialMonth = snapshotDay < 28 ? snapshotYm : null;
+
   const monthlyBuckets = new Map();
   const cutoff24mDays = 730;
   for (const r of reviews) {
@@ -316,6 +462,7 @@ async function main() {
     const ageDays = daysBetween(r.published_at, refDateIso);
     if (ageDays == null || ageDays < -2 || ageDays > cutoff24mDays) continue;
     const ym = r.published_at.slice(0, 7); // YYYY-MM
+    if (droppedPartialMonth && ym === droppedPartialMonth) continue;
     if (!monthlyBuckets.has(ym)) {
       monthlyBuckets.set(ym, { month: ym, total: 0, low_star: 0, rating_sum: 0 });
     }
@@ -500,13 +647,15 @@ async function main() {
     });
   }
 
-  // Flag new stores against city median
+  // Flag new stores against city median (ONLY if store has >= 10 reviews)
   const cityByName = new Map(cities.map((c) => [c.city, c]));
   const newStores = [];
   for (const st of computedStores) {
     const med = cityMedianRating.get(st.city) ?? null;
     st.city_median_rating = med;
-    st.below_city_median = st.rating != null && med != null ? st.rating < med : false;
+    st.below_city_median = st.rating != null && med != null && st.review_count >= NEW_STORE_MIN_REVIEWS_TO_FLAG
+      ? st.rating < med
+      : false;
     st.delta_vs_city_median = st.rating != null && med != null ? round(st.rating - med, 2) : null;
 
     if (st.is_new_18m) {
@@ -528,11 +677,12 @@ async function main() {
   // Sort cities by store count descending
   cities.sort((a, b) => b.store_count - a.store_count);
 
-  // "Falling fastest": Top 50 stores with biggest 90-day rating drop + driving theme + up to 3 verbatim quotes
+  // "Falling fastest": Top 50 stores with biggest 90-day rating drop.
+  // Strict rule: ONLY include stores with >= 20 reviews in the last 90 days,
+  // and ONLY include verbatim quotes rated 1-3 stars (never 4 or 5 stars).
   const fallingCandidates = computedStores
-    .filter((s) => s.delta_90d != null && s.delta_90d < 0 && s.r90_count >= 1)
+    .filter((s) => s.delta_90d != null && s.delta_90d < 0 && s.r90_count >= FALLING_MIN_RECENT_REVIEWS)
     .sort((a, b) => {
-      // Primary: biggest 90-day drop; Secondary: more 90d sampled reviews; Tertiary: higher total review count
       if (a.delta_90d !== b.delta_90d) return a.delta_90d - b.delta_90d;
       if (b.r90_count !== a.r90_count) return b.r90_count - a.r90_count;
       return b.review_count - a.review_count;
@@ -540,14 +690,14 @@ async function main() {
 
   const fallingFastest = fallingCandidates.slice(0, 50).map((st) => {
     const storeReviews = (reviewsByStore.get(st.code) || [])
-      .filter((r) => r.text && r.text.trim().length >= 12);
+      .filter((r) => r.rating != null && r.rating <= 3 && r.text && r.text.trim().length >= 12);
 
-    // Prefer recent (<= 90d) low-star reviews first, then other low-star reviews, then recent reviews
+    // Prefer recent (<= 90d) 1-2 star reviews first, then older 1-3 star reviews (never 4 or 5 stars)
     const scoredQuotes = storeReviews.map((r) => {
       const age = r.published_at ? daysBetween(r.published_at, refDateIso) : 9999;
       const isRecent = age != null && age <= 90;
-      const isLow = r.rating != null && r.rating <= 2;
-      const score = (isRecent ? 100 : 0) + (isLow ? 50 : r.rating === 3 ? 20 : 0) - (age != null ? Math.min(age, 1000) / 100 : 10);
+      const isLow = r.rating <= 2;
+      const score = (isRecent ? 100 : 0) + (isLow ? 50 : 20) - (age != null ? Math.min(age, 1000) / 100 : 10);
       return { r, score };
     }).sort((a, b) => b.score - a.score);
 
@@ -597,6 +747,11 @@ async function main() {
       store_source: storesPayload.meta.source,
       review_source: reviewsPayload.meta.source,
       total_stores: computedStores.length,
+      deduplicated_stores_removed: deduplicatedCount,
+      excluded_zero_review_stores: excludedZeroReviews,
+      falling_min_recent_reviews: FALLING_MIN_RECENT_REVIEWS,
+      new_store_min_reviews_to_flag: NEW_STORE_MIN_REVIEWS_TO_FLAG,
+      dropped_partial_month: droppedPartialMonth,
       stores_with_live_google_data: reviewsPayload.meta.stores_with_live_google_data,
       stores_with_sampled_reviews: reviewsPayload.meta.stores_with_sampled_reviews,
       total_sampled_reviews: reviews.length,

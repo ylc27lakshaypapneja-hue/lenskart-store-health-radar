@@ -108,10 +108,16 @@
       ? ((national.new_stores_below_median / national.new_stores_total) * 100).toFixed(0)
       : '0';
     $('kpi-new-flagged').textContent = `${fmtInt(national.new_stores_below_median)} / ${fmtInt(national.new_stores_total)}`;
-    $('kpi-new-sub').textContent = `${flaggedPct}% of 18m new stores sit below their city median`;
+    $('kpi-new-sub').textContent = `${flaggedPct}% of inferred 18m stores (10+ rev) sit below city median`;
 
-    $('kpi-falling').textContent = fmtInt(national.stores_falling_90d);
-    $('kpi-falling-sub').textContent = `Top 50 sharpest drops detailed in Falling Fastest`;
+    $('kpi-falling').textContent = fmtInt(falling_fastest.length);
+    $('kpi-falling-sub').textContent = falling_fastest.length > 0
+      ? `Stores with 20+ reviews in last 90d & negative rating delta`
+      : `0 stores have 20+ sampled 90d reviews (Places API caps at 5/store)`;
+
+    if (meta.dropped_partial_month && $('trend-chart-sub')) {
+      $('trend-chart-sub').textContent = `Monthly 1–2★ share (line, left axis) alongside monthly sampled review volume (bars, right axis) · Partial ${meta.dropped_partial_month} excluded`;
+    }
 
     if (meta.llm_model) {
       $('llm-badge').textContent = `Keywords + ${meta.llm_model}`;
@@ -124,38 +130,59 @@
   function renderOverviewCharts() {
     if (typeof Chart === 'undefined') return;
 
-    // 1. Monthly 1-2 star share
+    // 1. Mixed chart: Monthly 1-2 star share (line, left axis) + Monthly sampled review volume (bars, right axis)
     const monthly = DATA.monthly_low_star || [];
     const ctxM = $('chart-monthly-lowstar').getContext('2d');
     if (chartMonthly) chartMonthly.destroy();
     chartMonthly = new Chart(ctxM, {
-      type: 'line',
+      type: 'bar',
       data: {
         labels: monthly.map((m) => m.month),
         datasets: [
           {
-            label: '1–2★ Share (%) [Sample]',
+            type: 'line',
+            label: '1–2★ Share (%)',
             data: monthly.map((m) => m.low_star_share),
             borderColor: '#dc2626',
             backgroundColor: 'rgba(220, 38, 38, 0.10)',
-            fill: true,
+            fill: false,
             tension: 0.25,
             pointRadius: 3,
             pointHoverRadius: 5,
-            borderWidth: 2,
+            borderWidth: 2.2,
+            yAxisID: 'y',
+            order: 1,
+          },
+          {
+            type: 'bar',
+            label: 'Sampled Review Volume',
+            data: monthly.map((m) => m.total),
+            backgroundColor: 'rgba(148, 163, 184, 0.35)',
+            hoverBackgroundColor: 'rgba(0, 168, 181, 0.45)',
+            borderRadius: 4,
+            yAxisID: 'y1',
+            order: 2,
           },
         ],
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
         plugins: {
-          legend: { display: false },
+          legend: {
+            display: true,
+            position: 'top',
+            labels: { boxWidth: 12, font: { size: 11 } },
+          },
           tooltip: {
             callbacks: {
               label: (ctx) => {
                 const row = monthly[ctx.dataIndex];
-                return ` ${row.low_star_share}% 1–2★ (${row.low_star} of ${row.total} sampled reviews)`;
+                if (ctx.dataset.yAxisID === 'y') {
+                  return ` 1–2★ Share: ${row.low_star_share}% (${row.low_star} of ${row.total} sampled)`;
+                }
+                return ` Sampled volume: ${fmtInt(row.total)} reviews`;
               },
             },
           },
@@ -163,15 +190,26 @@
         scales: {
           x: {
             grid: { display: false },
-            ticks: { maxRotation: 45, font: { size: 11 } },
+            ticks: { maxRotation: 45, font: { size: 10.5 } },
           },
           y: {
+            type: 'linear',
+            position: 'left',
             beginAtZero: true,
+            title: { display: true, text: '1–2★ Share (%)', font: { size: 10.5 }, color: '#dc2626' },
             ticks: {
               callback: (v) => `${v}%`,
-              font: { size: 11 },
+              font: { size: 10.5 },
             },
             grid: { color: '#f1f5f9' },
+          },
+          y1: {
+            type: 'linear',
+            position: 'right',
+            beginAtZero: true,
+            title: { display: true, text: 'Sampled Reviews', font: { size: 10.5 }, color: '#64748b' },
+            ticks: { font: { size: 10.5 } },
+            grid: { drawOnChartArea: false },
           },
         },
       },
@@ -447,40 +485,54 @@
     });
   }
 
-  // TAB 2: FALLING FASTEST
+  // TAB 2: FALLING FASTEST (Strict: >= 20 reviews in last 90 days, only 1-3★ quotes)
   function renderFallingFastest() {
     const themeFilter = $('falling-theme-filter').value;
     const stateFilter = $('falling-state-filter').value;
 
-    const list = (DATA.falling_fastest || []).filter((s) => {
+    const eligible = (DATA.falling_fastest || []).filter((s) => (s.r90_count || 0) >= 20);
+    const list = eligible.filter((s) => {
       if (themeFilter && s.driving_theme !== themeFilter) return false;
       if (stateFilter && s.state !== stateFilter) return false;
       return true;
     });
 
     const grid = $('falling-grid');
+    if (eligible.length === 0) {
+      grid.innerHTML = `
+        <div class="card" style="grid-column:1/-1;border-left:4px solid #64748b;">
+          <h3 style="margin:0 0 6px;font-size:15px;">No stores currently meet the 20+ recent-review threshold</h3>
+          <p class="card-sub" style="margin:0;">
+            This view strictly requires at least <strong>20 sampled reviews in the last 90 days</strong> so small-sample noise (1–5 reviews) is never surfaced as a falling store. Because the current snapshot uses Google Places API (New), which caps each store at 5 public reviews per pull, <strong>0 stores</strong> qualify in this pull. Re-running with a deeper review pull (20+ reviews/store) or accumulating monthly snapshots in <code>/data/snapshots/</code> will populate this list automatically.
+          </p>
+        </div>
+      `;
+      return;
+    }
+
     if (list.length === 0) {
-      grid.innerHTML = '<div class="card" style="grid-column:1/-1;text-align:center;color:#64748b;">No stores in the Top 50 match that filter.</div>';
+      grid.innerHTML = '<div class="card" style="grid-column:1/-1;text-align:center;color:#64748b;">No qualifying stores match that filter.</div>';
       return;
     }
 
     grid.innerHTML = list.map((s, idx) => {
       const band = healthBand(s.health_score);
-      const quotesHtml = (s.quotes || []).length > 0
-        ? s.quotes.map((q) => {
-            const isLow = q.rating != null && q.rating <= 2;
+      const lowQuotes = (s.quotes || []).filter((q) => q.rating != null && q.rating <= 3);
+      const quotesHtml = lowQuotes.length > 0
+        ? lowQuotes.map((q) => {
+            const isLow = q.rating <= 2;
             const qThemes = (q.themes || []).map((t) => THEME_MAP.get(t) || t).join(', ');
             return `
               <div class="quote-box ${isLow ? 'quote-box-low' : ''}">
                 <div class="quote-meta">
-                  <strong class="mono">${q.rating != null ? `${q.rating}★` : '—'} · ${esc(q.date || 'Undated')}</strong>
+                  <strong class="mono">${q.rating}★ · ${esc(q.date || 'Undated')}</strong>
                   <span>${qThemes ? esc(qThemes) : 'Sampled quote'}</span>
                 </div>
                 <p class="quote-text">“${esc(q.text)}”</p>
               </div>
             `;
           }).join('')
-        : '<div class="quote-box"><p class="quote-text" style="color:#64748b;">No text excerpt available in sampled reviews.</p></div>';
+        : '<div class="quote-box"><p class="quote-text" style="color:#64748b;">No 1–3★ text excerpt available in sampled reviews.</p></div>';
 
       return `
         <article class="falling-card">
@@ -492,14 +544,14 @@
                 <div class="falling-loc">${esc(s.city)}, ${esc(s.state)} · <span class="mono">${esc(s.code)}</span>${s.maps_url ? ` · <a class="store-link" href="${esc(s.maps_url)}" target="_blank" rel="noopener noreferrer">Maps ↗</a>` : ''}</div>
               </div>
             </div>
-            <span class="pill pill-critical mono" title="90d sampled mean minus overall rating">${fmtNum(s.delta_90d, 2)} ★ (90d)</span>
+            <span class="pill pill-critical mono" title="90d sampled mean minus lifetime rating">${fmtNum(s.delta_90d, 2)} ★ (90d)</span>
           </div>
 
           <div class="falling-metrics">
-            <span>Overall: <strong class="mono">${fmtNum(s.rating, 1)}★</strong></span>
-            <span>· 90d Sample: <strong class="mono text-danger">${fmtNum(s.r90_mean, 1)}★</strong> (${s.r90_count} rev)</span>
+            <span>Lifetime: <strong class="mono">${fmtNum(s.rating, 1)}★</strong></span>
+            <span>· Recent 90d: <strong class="mono text-danger">${fmtNum(s.r90_mean, 1)}★ (${fmtInt(s.r90_count)} recent reviews)</strong></span>
             <span>· Health: <span class="pill ${band.cls} mono">${fmtNum(s.health_score, 1)}</span></span>
-            <span>· Reviews: <strong class="mono">${fmtInt(s.review_count)}</strong></span>
+            <span>· Total Reviews: <strong class="mono">${fmtInt(s.review_count)}</strong></span>
           </div>
 
           <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
@@ -516,24 +568,21 @@
   // TAB 3: NEW STORES (18 MONTHS)
   function renderNewStores() {
     const onlyFlagged = $('new-only-flagged').checked;
-    const sourceFilter = $('new-source-filter').value;
     const stateFilter = $('new-state-filter').value;
     const q = $('new-search').value.trim().toLowerCase();
 
     const allNew = DATA.new_stores || [];
     const flaggedCount = allNew.filter((s) => s.below_city_median).length;
     const confirmedCount = allNew.filter((s) => s.new_store_source === 'confirmed').length;
-    const inferredCount = allNew.filter((s) => s.new_store_source === 'inferred').length;
 
     $('new-store-stats').innerHTML = `
-      <div class="mini-stat"><span class="mini-stat-label">Total New (18m)</span><span class="mini-stat-val mono">${fmtInt(allNew.length)}</span></div>
-      <div class="mini-stat"><span class="mini-stat-label">Flagged Below Median</span><span class="mini-stat-val mono text-danger">${fmtInt(flaggedCount)}</span></div>
-      <div class="mini-stat"><span class="mini-stat-label">Confirmed / Inferred</span><span class="mini-stat-val mono">${fmtInt(confirmedCount)} / ${fmtInt(inferredCount)}</span></div>
+      <div class="mini-stat"><span class="mini-stat-label">Likely New (18m)</span><span class="mini-stat-val mono">${fmtInt(allNew.length)}</span></div>
+      <div class="mini-stat"><span class="mini-stat-label">Flagged (10+ rev)</span><span class="mini-stat-val mono text-danger">${fmtInt(flaggedCount)}</span></div>
+      <div class="mini-stat"><span class="mini-stat-label">Confirmed Dates</span><span class="mini-stat-val" style="font-size:13px;color:#64748b;">${confirmedCount > 0 ? fmtInt(confirmedCount) : 'None available'}</span></div>
     `;
 
     const filtered = allNew.filter((s) => {
       if (onlyFlagged && !s.below_city_median) return false;
-      if (sourceFilter !== 'all' && s.new_store_source !== sourceFilter) return false;
       if (stateFilter && s.state !== stateFilter) return false;
       if (q && !`${s.name} ${s.city} ${s.state} ${s.code}`.toLowerCase().includes(q)) return false;
       return true;
@@ -549,7 +598,9 @@
       const band = healthBand(s.health_score);
       const statusPill = s.below_city_median
         ? '<span class="pill pill-critical">Below Median</span>'
-        : '<span class="pill pill-strong">At / Above</span>';
+        : (s.review_count < 10
+          ? '<span class="pill pill-neutral">&lt;10 Reviews</span>'
+          : '<span class="pill pill-strong">At / Above</span>');
       const openBadge = s.new_store_source === 'confirmed'
         ? `<span class="mono" style="font-size:12px;">${esc(s.opening_date)}</span><div style="font-size:10.5px;color:#059669;">Locator date</div>`
         : `<span style="font-size:12px;color:#64748b;">Inferred &lt;18m</span><div style="font-size:10.5px;color:#94a3b8;">Low vol + recent</div>`;
@@ -732,7 +783,6 @@
       renderFallingFastest();
 
       $('new-only-flagged').addEventListener('change', renderNewStores);
-      $('new-source-filter').addEventListener('change', renderNewStores);
       $('new-state-filter').addEventListener('change', renderNewStores);
       $('new-search').addEventListener('input', renderNewStores);
       renderNewStores();

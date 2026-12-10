@@ -22,7 +22,11 @@
             <h1>Lenskart Store Health Radar</h1>
             <span class="badge badge-sample">Public Sample · Not Official Lenskart Data</span>
           </div>
-          <p class="brand-subtitle">Independent store-level customer experience monitor across India · Zero backend, static JSON snapshot</p>
+          <p class="brand-subtitle">
+            Independent store-level CX monitor across India · Built by <strong>Lakshay Papneja</strong> ·
+            <a class="header-link" href="mailto:thefinancialnerds@gmail.com">thefinancialnerds@gmail.com</a> ·
+            <a class="header-link" href="https://lakshaypapneja.me" target="_blank" rel="noopener noreferrer">lakshaypapneja.me</a>
+          </p>
         </div>
       </div>
       <div class="snapshot-meta" id="snapshot-meta">
@@ -79,15 +83,15 @@
       </article>
       <article class="kpi-card">
         <div class="kpi-header">
-          <span class="kpi-label">Median Store Rating</span>
-          <span class="kpi-tag">Google Sample</span>
+          <span class="kpi-label">Median Google store rating (lifetime)</span>
+          <span class="kpi-tag">Lifetime</span>
         </div>
         <div class="kpi-value mono" id="kpi-rating">—</div>
         <div class="kpi-sub" id="kpi-rating-sub">Across live Google Maps listings</div>
       </article>
       <article class="kpi-card">
         <div class="kpi-header">
-          <span class="kpi-label">1–2★ Review Share (24m)</span>
+          <span class="kpi-label">1–2★ share of sampled reviews</span>
           <span class="kpi-tag">Sample</span>
         </div>
         <div class="kpi-value mono" id="kpi-lowstar">—</div>
@@ -96,20 +100,24 @@
       <article class="kpi-card">
         <div class="kpi-header">
           <span class="kpi-label">New Stores Below City Median</span>
-          <span class="kpi-tag">18m Cohort</span>
+          <span class="kpi-tag">10+ Reviews</span>
         </div>
         <div class="kpi-value mono text-warn" id="kpi-new-flagged">—</div>
-        <div class="kpi-sub" id="kpi-new-sub">Flagged vs own city's median rating</div>
+        <div class="kpi-sub" id="kpi-new-sub">Inferred 18m cohort (10+ reviews) vs city median</div>
       </article>
       <article class="kpi-card">
         <div class="kpi-header">
-          <span class="kpi-label">Stores With 90d Drop</span>
-          <span class="kpi-tag">Sampled 90d</span>
+          <span class="kpi-label">Falling Fastest (20+ 90d Rev)</span>
+          <span class="kpi-tag">90d ≥ 20</span>
         </div>
         <div class="kpi-value mono text-danger" id="kpi-falling">—</div>
-        <div class="kpi-sub" id="kpi-falling-sub">Recent 90d sample below overall rating</div>
+        <div class="kpi-sub" id="kpi-falling-sub">Stores with 20+ reviews in last 90d &amp; rating drop</div>
       </article>
     </section>
+
+    <p class="kpi-reconcile-note">
+      <strong>Why lifetime rating (4.9★) and sampled 1–2★ share differ:</strong> Google Places returns the most relevant public reviews (up to 5 per store) rather than a random draw, so the sampled review pool skews toward complaints and does not represent the store's lifetime Google rating.
+    </p>
 
     <!-- TAB 1: NATIONAL TABLE -->
     <section id="tab-national" class="tab-panel active">
@@ -117,10 +125,10 @@
         <article class="card">
           <div class="card-header">
             <div>
-              <h2>Monthly 1–2★ Review Share (Last 24 Months)</h2>
-              <p class="card-sub">Sampled Google Places reviews by month · % rated 1 or 2 stars</p>
+              <h2>Share of sampled reviews rated 1–2 stars</h2>
+              <p class="card-sub" id="trend-chart-sub">Monthly 1–2★ share (line, left axis) alongside monthly sampled review volume (bars, right axis) · Partial Dec 2026 excluded</p>
             </div>
-            <span class="chip">Sampled Trend</span>
+            <span class="chip">Sampled Trend + Volume</span>
           </div>
           <div class="chart-wrap">
             <canvas id="chart-monthly-lowstar"></canvas>
@@ -206,9 +214,12 @@
       <div class="section-intro card">
         <div class="intro-row">
           <div>
-            <h2>Falling Fastest — Top 50 Stores by 90-Day Rating Drop</h2>
+            <h2>Falling Fastest — Stores With Biggest 90-Day Rating Drop</h2>
+            <p class="card-sub" style="font-weight:600;color:#0f172a;">
+              Eligibility rule: This list requires at least 20 recent reviews in the last 90 days; stores with fewer than 20 recent reviews are excluded, and only 1–3★ quotes are shown.
+            </p>
             <p class="card-sub">
-              The 50 stores with the sharpest negative gap between their sampled reviews in the last 90 days and their overall Google rating, paired with the primary complaint theme driving the drop and up to three anonymized verbatim quotes. All figures are sample estimates.
+              Ranked by sharpest negative gap between recent 90-day sampled reviews and lifetime Google rating, paired with the primary complaint theme and up to three anonymized 1–3★ verbatim quotes.
             </p>
           </div>
           <div class="filter-inline">
@@ -230,9 +241,9 @@
       <div class="section-intro card card-accent-warn">
         <div class="intro-row">
           <div>
-            <h2>New Stores (Opened in Last 18 Months) — Benchmarked Against City Median</h2>
+            <h2>Stores likely opened in the last 18 months, inferred from review count and recency</h2>
             <p class="card-sub">
-              <strong>Why this page matters:</strong> A new store has no historical baseline of its own, so 90-day or 365-day drops cannot catch early execution failures. Benchmarking every new store directly against the median rating of existing Lenskart stores in its own city flags underperforming launches immediately.
+              <strong>Why this page matters:</strong> A new store has no historical baseline of its own, so benchmarking against the median lifetime rating of existing Lenskart stores in its own city flags underperforming launches early. Stores are only flagged below their city median once they have <strong>10 or more reviews</strong>.
             </p>
           </div>
           <div class="new-store-stats" id="new-store-stats"></div>
@@ -241,13 +252,8 @@
         <div class="filter-bar filter-bar-compact">
           <label class="toggle-chip">
             <input type="checkbox" id="new-only-flagged" checked />
-            <span>Show flagged below city median only</span>
+            <span>Show flagged below city median only (10+ reviews)</span>
           </label>
-          <select id="new-source-filter" class="select" aria-label="Filter by opening date source">
-            <option value="all">All New Stores (Confirmed + Inferred)</option>
-            <option value="confirmed">Confirmed Locator Opening Date Only</option>
-            <option value="inferred">Inferred New Stores Only</option>
-          </select>
           <select id="new-state-filter" class="select" aria-label="Filter new stores by state">
             <option value="">All States</option>
           </select>
@@ -377,7 +383,14 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <span>Lenskart Store Health Radar · Independent public-review sample analysis · Not affiliated with Lenskart Solutions Pvt. Ltd.</span>
+      <div>
+        <div>
+          <strong>Lakshay Papneja</strong> ·
+          <a class="footer-link" href="mailto:thefinancialnerds@gmail.com">thefinancialnerds@gmail.com</a> ·
+          <a class="footer-link" href="https://lakshaypapneja.me" target="_blank" rel="noopener noreferrer">lakshaypapneja.me</a>
+        </div>
+        <div style="margin-top:3px;">Built independently from public data — not affiliated with or endorsed by Lenskart Solutions Pvt. Ltd.</div>
+      </div>
       <span class="mono" id="footer-snapshot">Static JSON snapshot</span>
     </div>
   </footer>
